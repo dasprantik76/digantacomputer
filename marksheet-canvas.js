@@ -66,6 +66,124 @@
     return `${day}/${month}/${year}`;
   }
 
+  function drawTextWithOrdinals(ctx, text, startX, startY, options = {}) {
+    if (!text) return;
+    const baseFont = options.baseFont || '13px Arial, sans-serif';
+    const supFont = options.supFont || '9.5px Arial, sans-serif';
+    const fillStyle = options.fillStyle || '#444444';
+    const supOffset = options.supOffset !== undefined ? options.supOffset : -4.5;
+    const maxWidth = options.maxWidth;
+
+    const normalized = String(text)
+      .replace(/ˢ/g, 's')
+      .replace(/ᵗ/g, 't')
+      .replace(/ⁿ/g, 'n')
+      .replace(/ᵈ/g, 'd')
+      .replace(/ʳ/g, 'r')
+      .replace(/ʰ/g, 'h');
+
+    const ordinalRegex = /(\d+)(st|nd|rd|th)\b/gi;
+    if (!ordinalRegex.test(normalized)) {
+      ctx.font = baseFont;
+      ctx.fillStyle = fillStyle;
+      ctx.textAlign = 'left';
+      if (maxWidth) {
+        ctx.fillText(text, startX, startY, maxWidth);
+      } else {
+        ctx.fillText(text, startX, startY);
+      }
+      return;
+    }
+
+    // Auto-scale if text exceeds maxWidth
+    if (maxWidth && maxWidth > 0) {
+      ctx.font = baseFont;
+      let totalW = 0;
+      ordinalRegex.lastIndex = 0;
+      let checkIdx = 0;
+      let chkMatch;
+      while ((chkMatch = ordinalRegex.exec(normalized)) !== null) {
+        if (chkMatch.index > checkIdx) {
+          ctx.font = baseFont;
+          totalW += ctx.measureText(normalized.slice(checkIdx, chkMatch.index)).width;
+        }
+        ctx.font = baseFont;
+        totalW += ctx.measureText(chkMatch[1]).width;
+        ctx.font = supFont;
+        totalW += ctx.measureText(chkMatch[2]).width;
+        checkIdx = chkMatch.index + chkMatch[0].length;
+      }
+      if (checkIdx < normalized.length) {
+        ctx.font = baseFont;
+        totalW += ctx.measureText(normalized.slice(checkIdx)).width;
+      }
+
+      if (totalW > maxWidth) {
+        ctx.save();
+        ctx.translate(startX, startY);
+        ctx.scale(maxWidth / totalW, 1);
+        drawTextWithOrdinals(ctx, text, 0, 0, { ...options, maxWidth: undefined });
+        ctx.restore();
+        return;
+      }
+    }
+
+    ordinalRegex.lastIndex = 0;
+    let curX = startX;
+    let lastIdx = 0;
+    let match;
+
+    ctx.fillStyle = fillStyle;
+    ctx.textAlign = 'left';
+
+    while ((match = ordinalRegex.exec(normalized)) !== null) {
+      if (match.index > lastIdx) {
+        const prefix = normalized.slice(lastIdx, match.index);
+        ctx.font = baseFont;
+        ctx.fillText(prefix, curX, startY);
+        curX += ctx.measureText(prefix).width;
+      }
+
+      const numStr = match[1];
+      ctx.font = baseFont;
+      ctx.fillText(numStr, curX, startY);
+      curX += ctx.measureText(numStr).width;
+
+      const supStr = match[2];
+      ctx.font = supFont;
+      ctx.fillText(supStr, curX, startY + supOffset);
+      curX += ctx.measureText(supStr).width;
+
+      lastIdx = match.index + match[0].length;
+    }
+
+    if (lastIdx < normalized.length) {
+      const rest = normalized.slice(lastIdx);
+      ctx.font = baseFont;
+      ctx.fillText(rest, curX, startY);
+    }
+  }
+
+  function drawTitleTextWithOrdinals(ctx, text, startX, startY, maxWidth) {
+    drawTextWithOrdinals(ctx, text, startX, startY, {
+      baseFont: 'bold 15px Arial, sans-serif',
+      supFont: 'bold 10.5px Arial, sans-serif',
+      fillStyle: '#111111',
+      supOffset: -5,
+      maxWidth
+    });
+  }
+
+  function drawModuleTextWithOrdinals(ctx, text, startX, startY, maxWidth) {
+    drawTextWithOrdinals(ctx, text, startX, startY, {
+      baseFont: '13px Arial, sans-serif',
+      supFont: '9.5px Arial, sans-serif',
+      fillStyle: '#444444',
+      supOffset: -4.5,
+      maxWidth
+    });
+  }
+
   function calculateMarksData(student, course, batch) {
     let courseSubjects = Array.isArray(course?.subjects) && course.subjects.length > 0
       ? course.subjects
@@ -116,36 +234,85 @@
 
       if (isFinalExam) {
         // For the 4th data, it should directly be the final exam name of the course
-        let examName = title;
-        if (title.includes('—') || title.includes('-')) {
-          const parts = title.split(/[—-]/);
-          examName = parts.slice(1).join(' - ').trim() || parts[0].trim();
-        } else if (/^(?:Course\s+Final|Final\s+Exam)\s*[:]/i.test(title)) {
-          examName = title.replace(/^(?:Course\s+Final|Final\s+Exam)\s*[:]\s*/i, '').trim();
+        let examName = course?.terminalConfig?.finalExamName || '';
+        if (!examName) {
+          if (title.includes('—') || title.includes('-')) {
+            const parts = title.split(/[—-]/);
+            examName = parts.slice(1).join(' - ').trim() || parts[0].trim();
+          } else if (/^(?:Course\s+Final|Final\s+Exam)\s*[:]/i.test(title)) {
+            examName = title.replace(/^(?:Course\s+Final|Final\s+Exam)\s*[:]\s*/i, '').trim();
+          }
+          examName = examName.replace(/^(?:Course\s+Final|Final\s+Exam|Modules?)\s*[:—\-]?\s*/i, '').trim();
         }
-        examName = examName.replace(/^(?:Course\s+Final|Final\s+Exam|Modules?)\s*[:—\-]?\s*/i, '').trim() || title;
+        if (!examName || examName.toLowerCase() === 'course final' || examName.toLowerCase() === 'final exam') {
+          const acronymMatch = (course?.title || '').match(/\(([^)]+)\)/);
+          if (acronymMatch) {
+            examName = `${acronymMatch[1].trim()} Final`;
+          } else if (course?.title) {
+            examName = `${course.title.trim()} Final`;
+          } else {
+            examName = 'Course Final';
+          }
+        }
         title = examName;
-        modules = '';
+
+        // Modules: list checked terminals of that course (e.g. "Modules : 1ˢᵗ Term, 2ⁿᵈ Term & 3ʳᵈ Term")
+        const checkedTerms = [];
+        const cfg = course?.terminalConfig;
+        if (cfg) {
+          if (cfg.term1Enabled) checkedTerms.push('1ˢᵗ Term');
+          if (cfg.term2Enabled) checkedTerms.push('2ⁿᵈ Term');
+          if (cfg.term3Enabled) checkedTerms.push('3ʳᵈ Term');
+          if (cfg.term4Enabled) checkedTerms.push('4ᵗʰ Term');
+        }
+
+        if (checkedTerms.length === 0) {
+          courseSubjects.forEach((sItem, sIdx) => {
+            if (sIdx < idx) {
+              const str = String(sItem || '').trim();
+              if (/1st\s+Term/i.test(str) || sIdx === 0) checkedTerms.push('1ˢᵗ Term');
+              else if (/2nd\s+Term/i.test(str) || sIdx === 1) checkedTerms.push('2ⁿᵈ Term');
+              else if (/3rd\s+Term/i.test(str) || sIdx === 2) checkedTerms.push('3ʳᵈ Term');
+              else if (/4th\s+Term/i.test(str) || sIdx === 3) checkedTerms.push('4ᵗʰ Term');
+            }
+          });
+        }
+
+        const uniqueTerms = Array.from(new Set(checkedTerms));
+        let termsListStr = '';
+        if (uniqueTerms.length === 1) {
+          termsListStr = uniqueTerms[0];
+        } else if (uniqueTerms.length === 2) {
+          termsListStr = `${uniqueTerms[0]} & ${uniqueTerms[1]}`;
+        } else if (uniqueTerms.length > 2) {
+          termsListStr = `${uniqueTerms.slice(0, -1).join(', ')} & ${uniqueTerms[uniqueTerms.length - 1]}`;
+        }
+
+        modules = termsListStr ? `Modules : ${termsListStr}` : '';
       } else {
         // Terminal subjects (1st, 2nd, 3rd)
-        if (title.includes('—') || title.includes('-')) {
-          const parts = title.split(/[—-]/);
-          title = parts[0].replace(/\s+Modules?$/i, '').trim();
-          let rawModules = parts.slice(1).join(' - ').trim();
+        const delimMatch = title.match(/[—]|(?:\s+-\s+)/);
+        if (delimMatch) {
+          const idx = delimMatch.index;
+          const len = delimMatch[0].length;
+          const rawTitle = title.slice(0, idx);
+          const rawModules = title.slice(idx + len).trim();
+          title = rawTitle.replace(/\s+Modules?\b/gi, '').trim();
           let cleanModules = rawModules.replace(/^(?:Modules?|Module)\s*[:—\-]?\s*/i, '').trim();
-          modules = cleanModules ? 'Modules: ' + cleanModules : '';
+          modules = cleanModules ? 'Modules : ' + cleanModules : '';
         } else if (/^(\d+(?:st|nd|rd|th)\s+Terminal(?:\s+Modules)?)\s*[:](.*)$/i.test(title)) {
           const match = title.match(/^(\d+(?:st|nd|rd|th)\s+Terminal(?:\s+Modules)?)\s*[:](.*)$/i);
-          title = match[1].replace(/\s+Modules?$/i, '').trim();
+          title = match[1].replace(/\s+Modules?\b/gi, '').trim();
           let cleanModules = match[2].trim().replace(/^(?:Modules?|Module)\s*[:—\-]?\s*/i, '').trim();
-          modules = cleanModules ? 'Modules: ' + cleanModules : '';
+          modules = cleanModules ? 'Modules : ' + cleanModules : '';
         } else {
-          title = title.replace(/\s+Modules?$/i, '').trim();
+          title = title.replace(/\s+Modules?\b/gi, '').trim();
           modules = '';
         }
+        title = title.replace(/\s+Modules?\b/gi, '').trim();
       }
 
-      return { slNo: idx + 1, title, modules, maxMarks, obtained };
+      return { slNo: idx + 1, title, modules, isFinalExam, maxMarks, obtained };
     });
 
     const percentage = totalMax > 0 ? ((totalObtained / totalMax) * 100).toFixed(1) : '85.0';
@@ -374,11 +541,9 @@
       ctx.textAlign = 'left';
       ctx.font = 'bold 15px Arial, sans-serif';
       ctx.fillStyle = '#111111';
-      ctx.fillText(r.title, colX[1] + 18, rowY + (r.modules ? 23 : 32));
+      drawTitleTextWithOrdinals(ctx, r.title, colX[1] + 18, rowY + (r.modules ? 23 : 32), colW[1] - 28);
       if (r.modules) {
-        ctx.font = '13px Arial, sans-serif';
-        ctx.fillStyle = '#444444';
-        ctx.fillText(r.modules, colX[1] + 18, rowY + 44, colW[1] - 28);
+        drawModuleTextWithOrdinals(ctx, r.modules, colX[1] + 18, rowY + 44, colW[1] - 28);
       }
 
       ctx.fillStyle = '#222222';

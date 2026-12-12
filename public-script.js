@@ -23,15 +23,7 @@ const STORAGE_KEYS = {
   ACADEMY_PROFILE: 'pixelsetu_academy_profile'
 };
 
-const DEFAULT_PUBLIC_COURSES = [
-  { id: 'CRS-101', title: 'Diploma in Computer Applications (DCA)', duration: '6 Months', description: 'Comprehensive fundamentals of computer operations, MS Office suite, Internet basics, and database concepts.' },
-  { id: 'CRS-102', title: 'Full Stack Web Development', duration: '1 Year', description: 'Modern front-end and back-end web development with HTML5, CSS3, JavaScript, Node.js, and databases.' },
-  { id: 'CRS-103', title: 'Post Graduate Diploma in Computer Applications (PGDCA)', duration: '1 Year', description: 'Advanced programming concepts, system architecture, database administration, and project implementation.' },
-  { id: 'CRS-104', title: 'Certificate in Office Automation', duration: '3 Months', description: 'Practical training in Word, Excel, PowerPoint, email, document formatting, and everyday office productivity.' },
-  { id: 'CRS-105', title: 'Tally Prime with GST', duration: '4 Months', description: 'Learn computerized accounting, inventory management, GST invoicing, taxation reports, and payroll using Tally Prime.' },
-  { id: 'CRS-106', title: 'Graphic Design Fundamentals', duration: '6 Months', description: 'Build creative design skills through typography, image editing, branding, social media graphics, and print layouts.' }
-];
-const PUBLIC_COURSE_SEED_VERSION = '2';
+const PUBLIC_COURSES_CACHE_VERSION = 'admin-only-1';
 
 const INDIAN_STATES_DISTRICTS = {
   "Andhra Pradesh": ["Alluri Sitharama Raju", "Anakapalli", "Ananthapuramu", "Annamayya", "Bapatla", "Chittoor", "Dr. B.R. Ambedkar Konaseema", "East Godavari", "Eluru", "Guntur", "Kakinada", "Krishna", "Kurnool", "Nandyal", "NTR", "Palnadu", "Parvathipuram Manyam", "Prakasam", "Sri Potti Sriramulu Nellore", "Sri Sathya Sai", "Srikakulam", "Tirupati", "Visakhapatnam", "Vizianagaram", "West Godavari", "YSR Kadapa"],
@@ -518,30 +510,19 @@ class PublicAcademyApp {
 
     this.academyProfile = loadedProfile || this.getDefaultProfile();
 
-    // Load Available Courses for active tenant
-    const isDiganta = this.currentAcademySlug === 'diganta' || this.currentAcademySlug === 'prantik' || this.currentOwnerEmail === 'rcavirup@gmail.com';
+    // Load cached courses only when previously synced directly from Admin Portal cloud data
+    const coursesCacheVersionKey = this.getStorageKey('educore_public_courses_source_v');
     const rawCourses = localStorage.getItem(this.getStorageKey(STORAGE_KEYS.COURSES));
-    if (rawCourses) {
+    if (rawCourses && localStorage.getItem(coursesCacheVersionKey) === PUBLIC_COURSES_CACHE_VERSION) {
       try {
-        this.courses = JSON.parse(rawCourses) || [];
+        const parsedCourses = JSON.parse(rawCourses);
+        this.courses = Array.isArray(parsedCourses) ? parsedCourses : [];
       } catch (e) {
         this.courses = [];
       }
     } else {
-      this.courses = isDiganta ? DEFAULT_PUBLIC_COURSES.map(course => ({ ...course })) : [];
-      if (this.courses.length > 0) {
-        localStorage.setItem(this.getStorageKey(STORAGE_KEYS.COURSES), JSON.stringify(this.courses));
-      }
-    }
-
-    const seedVersionKey = this.getStorageKey('educore_course_seed_version');
-    if (isDiganta && localStorage.getItem(seedVersionKey) !== PUBLIC_COURSE_SEED_VERSION) {
-      const existingIds = new Set(this.courses.map(course => course.id));
-      DEFAULT_PUBLIC_COURSES.forEach(course => {
-        if (!existingIds.has(course.id)) this.courses.push({ ...course });
-      });
-      localStorage.setItem(this.getStorageKey(STORAGE_KEYS.COURSES), JSON.stringify(this.courses));
-      localStorage.setItem(seedVersionKey, PUBLIC_COURSE_SEED_VERSION);
+      localStorage.removeItem(this.getStorageKey(STORAGE_KEYS.COURSES));
+      this.courses = [];
     }
   }
 
@@ -578,15 +559,8 @@ class PublicAcademyApp {
 
         if (Array.isArray(courses)) {
           this.courses = courses;
-          // The Diganta site includes its established courses
-          const isDiganta = this.currentAcademySlug === 'diganta' || this.currentAcademySlug === 'prantik' || this.currentOwnerEmail === 'rcavirup@gmail.com';
-          if (isDiganta) {
-            const cloudCourseIds = new Set(this.courses.map(course => course.id));
-            DEFAULT_PUBLIC_COURSES.forEach(course => {
-              if (!cloudCourseIds.has(course.id)) this.courses.push({ ...course });
-            });
-          }
           localStorage.setItem(this.getStorageKey(STORAGE_KEYS.COURSES), JSON.stringify(this.courses));
+          localStorage.setItem(this.getStorageKey('educore_public_courses_source_v'), PUBLIC_COURSES_CACHE_VERSION);
           this.renderHomeCourses();
           this.populateCourseDropdown();
         }
@@ -2144,6 +2118,15 @@ class PublicAcademyApp {
     `).join('');
   }
 
+  getSortedCourses() {
+    return [...this.courses].sort((a, b) => {
+      const timeA = Date.parse(a.createdAt) || 0;
+      const timeB = Date.parse(b.createdAt) || 0;
+      if (timeB !== timeA) return timeB - timeA;
+      return (b.id || '').localeCompare(a.id || '', undefined, { numeric: true });
+    });
+  }
+
   renderHomeCourses() {
     if (!this.homeCoursesGrid && !this.coursesPageGrid) return;
 
@@ -2160,22 +2143,9 @@ class PublicAcademyApp {
       return;
     }
 
-    // Sort all courses so the 6 firstly added courses (CRS-101 through CRS-106) appear first,
-    // followed by any subsequent courses.
-    const primaryEstablishedIds = ['CRS-101', 'CRS-102', 'CRS-103', 'CRS-104', 'CRS-105', 'CRS-106'];
-    const allCourses = [...this.courses].sort((a, b) => {
-      const indexA = primaryEstablishedIds.indexOf(a.id);
-      const indexB = primaryEstablishedIds.indexOf(b.id);
-      if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-      if (indexA !== -1) return -1;
-      if (indexB !== -1) return 1;
-      const timeA = Date.parse(a.createdAt) || 0;
-      const timeB = Date.parse(b.createdAt) || 0;
-      if (timeA && timeB && timeA !== timeB) return timeA - timeB;
-      return (a.id || '').localeCompare(b.id || '', undefined, { numeric: true });
-    });
+    const allCourses = this.getSortedCourses();
 
-    // 1. Home Page: display ONLY the 6 firstly added courses
+    // 1. Home Page: display up to 6 latest courses
     if (this.homeCoursesGrid) {
       const homeCourses = allCourses.slice(0, 6);
       this.homeCoursesGrid.innerHTML = this.renderCoursesCards(homeCourses);
@@ -2195,8 +2165,9 @@ class PublicAcademyApp {
       if (this.regCourseDisplay) this.regCourseDisplay.textContent = 'No courses available';
       if (this.regCourseInput) this.regCourseInput.value = '';
     } else {
+      const sortedCourses = this.getSortedCourses();
       let html = '';
-      this.courses.forEach(c => {
+      sortedCourses.forEach(c => {
         html += `<li class="custom-select-option" data-value="${escapeHtml(c.id)}" role="option">${escapeHtml(c.title)} (${escapeHtml(c.duration)})</li>`;
       });
       this.regCourseMenu.innerHTML = html;
@@ -2737,6 +2708,7 @@ class PublicAcademyApp {
           academySlug: this.currentAcademySlug,
           authCode,
           courseId,
+          studentId,
           fileName: uploadFile.name,
           fileType: uploadFile.type,
           fileSize: uploadFile.size
@@ -2752,17 +2724,18 @@ class PublicAcademyApp {
       throw error;
     }
 
-    const safeOriginalName = uploadFile.name
-      .normalize('NFKD')
-      .replace(/[^a-zA-Z0-9.-]+/g, '_')
-      .replace(/^\.+/, '')
-      .slice(-100) || 'passport-photo.jpg';
-    const uniqueFileName = `${studentId}_${Date.now()}_${safeOriginalName}`;
+    const activeStudentId = auth.studentId || studentId || 'STU';
+    const safeStudentId = String(activeStudentId).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const targetFileName = auth.suggestedFileName || `${safeStudentId}_${timestamp}.jpg`;
+
     const uploadBody = new FormData();
     uploadBody.append('file', uploadFile);
-    uploadBody.append('fileName', uniqueFileName);
+    uploadBody.append('fileName', targetFileName);
     uploadBody.append('folder', '/academy/student-photos/');
-    uploadBody.append('useUniqueFileName', 'true');
+    uploadBody.append('useUniqueFileName', 'false');
     uploadBody.append('publicKey', auth.publicKey);
     uploadBody.append('token', auth.token);
     uploadBody.append('signature', auth.signature);
@@ -2790,9 +2763,10 @@ class PublicAcademyApp {
     const metadata = {
       photoUrl: uploaded.url,
       imageKitFileId: uploaded.fileId,
-      imageKitFilePath: uploaded.filePath
+      imageKitFilePath: uploaded.filePath,
+      studentId: activeStudentId
     };
-    this.pendingPhotoUpload = { file, studentId, metadata };
+    this.pendingPhotoUpload = { file, studentId: activeStudentId, metadata };
     return metadata;
   }
 
@@ -3003,7 +2977,14 @@ class PublicAcademyApp {
     try {
       this.setRegistrationBusy(true);
       const photoMetadata = await this.uploadStudentPhoto(photoFile, studentId, authCode, courseId);
-      Object.assign(newStudent, photoMetadata);
+      if (photoMetadata.studentId) {
+        newStudent.id = photoMetadata.studentId;
+      }
+      Object.assign(newStudent, {
+        photoUrl: photoMetadata.photoUrl,
+        imageKitFileId: photoMetadata.imageKitFileId,
+        imageKitFilePath: photoMetadata.imageKitFilePath
+      });
 
       submissionStage = 'registration';
       this.setRegistrationBusy(true);
